@@ -269,6 +269,40 @@ async def t_attack_island(b):
         await ctx.close()
 
 
+async def t_monster(b):
+    # 1) 有怪獸的格子（地圖旗標＋hexagon_info）跳過，改打沒怪獸的
+    HEX['1,1'] = {'owner_nickname': '敵人A', 'current_hp': 10, 'max_hp': 100, 'cant_fight_status': None,
+                  'monster_list': [{'id': 1}, {'id': 2}]}
+    ctx, pg = await new_page(b)
+    await pg.evaluate(WORLD)
+    await pg.evaluate("""() => { setTile(1,1,{g:'g1', owner:'敵人A', mon:2}); setTile(-1,0,{g:'g1', owner:'敵人A'});
+      __PGT.intel = { pickTarget: () => ({ gcid: 'g1', name: '敵人A', sample: [1,1] }), neighbors: () => [], label: v => v.name };
+      __PGT.answer.setMode('attack'); }""")
+    await pg.evaluate("() => __PGT.answer.start()")
+    await wait(pg, "() => __actionClicks.length >= 1")
+    ac = await pg.evaluate("() => __actionClicks[0]")
+    check('怪獸：跳過有怪獸的 (1,1)，改打 (-1,0)', ac == [-1, 0], ac)
+    await stop_and_check(pg)
+    await ctx.close()
+    # 2) 只剩怪獸格且跳出「怪獸守護」提示：關掉提示、記錄、換格，不碰選項
+    ctx, pg = await new_page(b)
+    await pg.evaluate(WORLD)
+    await pg.evaluate("""() => { setTile(1,1,{g:'g1', owner:'敵人A'}); window.__monsterHexes = ['1,1'];
+      __PGT.intel = { pickTarget: () => ({ gcid: 'g1', name: '敵人A', sample: [1,1] }), neighbors: () => [], label: v => v.name };
+      __PGT.answer.setMode('attack'); }""")
+    await pg.evaluate("() => __PGT.answer.start()")
+    await wait(pg, "() => (window.__logs || []).some(l => l.includes('🐲'))", 8000)
+    logs = ' '.join(await pg.evaluate("() => window.__logs || []"))
+    check('怪獸提示：記錄「要先答對 2 題」', '要先答對 2 題' in logs, logs[:300])
+    await wait(pg, "() => ![...document.querySelectorAll('.modal-content')].some(e => /怪獸/.test(e.textContent))", 4000)
+    check('怪獸提示：已關閉', True)
+    check('怪獸提示：沒有算成「沒有開到題目」', '沒有開到題目' not in logs, logs[:300])
+    await stop_and_check(pg)
+    check('monster：腳本沒碰選項／送出', await script_choice_events(pg) == 0)
+    HEX.pop('1,1', None)
+    await ctx.close()
+
+
 async def t_train(b):
     ctx, pg = await new_page(b)
     await pg.evaluate(WORLD)
@@ -346,7 +380,7 @@ async def main():
     async with async_playwright() as p:
         b = await p.chromium.launch()
         for t in [t_wrong_pick, t_bank_colors, t_image, t_expand_capture_sprite, t_capture_hexinfo, t_already_mine,
-                  t_attack_island, t_train, t_captcha, t_low_energy, t_stop_releases, t_ui_tab]:
+                  t_attack_island, t_monster, t_train, t_captcha, t_low_energy, t_stop_releases, t_ui_tab]:
             try:
                 await t(b)
             except Exception as e:

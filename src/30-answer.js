@@ -19,6 +19,7 @@ PG.cfg.defaults({
   'answer.skipHexMs': 600000,
   'answer.maxFails': 3,
   'answer.pickMaxAgeMs': 600000,
+  'answer.monsterMode': 'skip',     // 有怪獸守護的格子：'skip' 跳過（沒別格才打）｜'penalty' 只降低優先
 });
 
 PG.answer = (() => {
@@ -34,6 +35,7 @@ PG.answer = (() => {
     captcha: 'iframe[src*="recaptcha/api2/bframe"]',
     msgBox: '.modal-content',
     msgBtn: '.message_btn',
+    monsterMsg: '.modal-content, [class*=toast], [class*=Toast], [class*=notification], [class*=message], [class*=alert]',
     resultScreen: '[class*=battle-result], [class*=battle_result], [class*=victory], [class*=defeat]',
   };
   const COLOR = { bank: '#2e7d32', legacy: '#f9a825', ai: '#1565c0' };
@@ -325,24 +327,40 @@ PG.answer = (() => {
   const myGcid = () => { try { return PG.map.myGcid(); } catch (e) { return null; } };
   const minePatch = () => { const g = myGcid(); return g ? { self: true, wild: false, g } : { self: true, wild: false }; };
   const captchaShown = () => $$(SEL.captcha).some(U.visible);
+  // 「土地有怪獸守護，請先嚇跑怪獸」提示
+  const monsterMsgEl = () => $$(SEL.monsterMsg).find(e => /怪獸守護|嚇跑怪獸/.test(e.textContent || '') && U.visible(e) && !e.closest(SEL.choiceBtn));
+  function handleMonsterMsg(o) {
+    const el = monsterMsgEl(); if (!el) return false;
+    const n = o && o.mon ? o.mon : 0;
+    if (o && o.hex) { S.badHex.set(keyOf(o.hex[0], o.hex[1]), Date.now()); if (S.target.hex && S.target.hex[0] === o.hex[0] && S.target.hex[1] === o.hex[1]) S.target.hex = null; }
+    S.stats.monsterBlocked = (S.stats.monsterBlocked || 0) + 1;
+    const msg = '這格有怪獸守護' + (n ? '（' + n + ' 隻，要先答對 ' + n + ' 題才會扣血）' : '') + '，換一格';
+    PG.log.info('🐲 ' + msg + (o && o.hex ? ' (' + o.hex[0] + ',' + o.hex[1] + ')' : '')); status(msg);
+    const btn = [...$$(SEL.msgBtn, el), ...$$(SEL.adClose, el)].find(b => U.visible(b) && !untouchable(b))
+      || $$(SEL.adClose).find(b => U.visible(b) && !untouchable(b));
+    if (btn) btn.click();
+    return true;
+  }
   const lowEnergyShown = () => $$(SEL.msgBox).some(e => /能量不夠/.test(e.textContent) && U.visible(e));
 
   // PG.map 的背景掃描結果，再用畫面上的格子覆蓋（畫面較新）
   function snapshot() {
     const m = new Map();
-    try { if (PG.map && PG.map.tiles) for (const t of PG.map.tiles.values()) m.set(keyOf(t.x, t.y), { x: t.x, y: t.y, self: !!t.self, wild: !!t.wild, g: t.g }); } catch (e) { /* 還沒有地圖 */ }
+    try { if (PG.map && PG.map.tiles) for (const t of PG.map.tiles.values()) m.set(keyOf(t.x, t.y), { x: t.x, y: t.y, self: !!t.self, wild: !!t.wild, g: t.g, mon: !!t.mon }); } catch (e) { /* 還沒有地圖 */ }
     try {
       App.mapController.spriteManager.eachHexSprite((x, y, s) => {
         let d = {}; try { d = s.getPData() || {}; } catch (e) { /* 沒資料 */ }
         const self = !!s.isSelf(), wild = !!s.isWild();
         const old = m.get(keyOf(x, y));
-        m.set(keyOf(x, y), { x, y, self, wild, g: wild ? 0 : (d.gcid != null ? d.gcid : (old ? old.g : null)) });
+        m.set(keyOf(x, y), { x, y, self, wild, g: wild ? 0 : (d.gcid != null ? d.gcid : (old ? old.g : null)), mon: d.mon_cnt != null ? d.mon_cnt > 0 : !!(old && old.mon) });
       });
     } catch (e) { /* 畫面沒有格子 */ }
     return m;
   }
   const adjSelf = (m, h) => U.NB.some(([dx, dy]) => { const n = m.get(keyOf(h.x + dx, h.y + dy)); return n && n.self; });
   const skipped = (x, y) => Date.now() - (S.badHex.get(keyOf(x, y)) || 0) < num('answer.skipHexMs', 600000);
+  const monSkip = () => cfg('answer.monsterMode', 'skip') === 'skip';
+  const monCount = d => ((d && d.monster_list) || []).length;
   const descNb = c => c ? '己' + c.self + '／敵' + c.enemy + '／野' + c.wild : '';
 
   function localRank(m, cand, o) {
@@ -441,7 +459,7 @@ PG.answer = (() => {
       try { const a = mc.findAttackableHex(); return a && a[2] && a[2].isWild() && !skipped(a[0], a[1]) ? { x: a[0], y: a[1], c: null, spike: false } : null; } catch (e) { return null; }
     };
     if (!cfg('answer.compact', true)) return fallback();
-    const collect = () => { const m = snapshot(); return { m, cand: [...m.values()].filter(h => h.wild && !skipped(h.x, h.y) && adjSelf(m, h)) }; };
+    const collect = () => { const m = snapshot(); const all = [...m.values()].filter(h => h.wild && !skipped(h.x, h.y) && adjSelf(m, h)); const free = monSkip() ? all.filter(h => !h.mon) : all; return { m, cand: free.length ? free : all }; };
     let { m, cand } = collect();
     if (!cand.length) { const s = mc.findSelfHex(); if (s) { mc.moveViewBox(s[0], s[1]); await ctx.sleep(600); ({ m, cand } = collect()); } }
     if (!cand.length) return fallback();
@@ -469,7 +487,7 @@ PG.answer = (() => {
   }
 
   // ---- 攻擊 ----
-  const clearTarget = () => Object.assign(S.target, { gcid: null, name: null, sample: null, hex: null, spike: false, nb: null, manual: false, island: false });
+  const clearTarget = () => Object.assign(S.target, { gcid: null, name: null, sample: null, hex: null, spike: false, nb: null, manual: false, island: false, mon: 0 });
   function chooseTargetSelf(m) {
     const groups = new Map();
     for (const t of m.values()) {
@@ -505,6 +523,7 @@ PG.answer = (() => {
     const m = snapshot();
     let cand = [...m.values()].filter(h => h.g === T.gcid && !h.self && !h.wild && !skipped(h.x, h.y) && adjSelf(m, h));
     if (T.hex && cand.some(h => h.x === T.hex[0] && h.y === T.hex[1])) return T.hex;
+    if (monSkip()) { const free = cand.filter(h => !h.mon); if (free.length) cand = free; }
     const isl = islandKeys(T.gcid);
     const inIsl = isl ? cand.filter(h => isl.has(keyOf(h.x, h.y))) : [];
     T.island = inIsl.length > 0;
@@ -512,15 +531,16 @@ PG.answer = (() => {
     if (!cand.length) return null;
     const maxQ = num('answer.maxHexQueries', 5);
     if (!cfg('answer.compact', true)) {
-      let best = null, bestCost = 1e9;
+      let best = null, bestCost = 1e9, bestMon = 0;
       for (const h of cand.slice(0, maxQ)) {
         const d = await raceAlive(PG.api.hexInfo(h.x, h.y), alive);
         if (d.cant_fight_status || d.self_land) continue;
         if (!T.name && d.owner_nickname) T.name = d.owner_nickname;
-        const cost = (d.current_hp || 0) + 70 * ((d.monster_list || []).length);
-        if (cost < bestCost) { bestCost = cost; best = [h.x, h.y]; }
+        const cost = (d.current_hp || 0) + 70 * monCount(d) + (monSkip() && monCount(d) ? 1e6 : 0);
+        if (cost < bestCost) { bestCost = cost; best = [h.x, h.y]; bestMon = monCount(d); }
       }
-      if (best) Object.assign(T, { hex: best, sample: best, spike: false, nb: null });
+      if (best) Object.assign(T, { hex: best, sample: best, spike: false, nb: null, mon: bestMon });
+      if (best && bestMon) PG.log.info('⚠️ 只剩有怪獸守護的格子（' + bestMon + ' 隻，要先多答對 ' + bestMon + ' 題才扣血）');
       return best;
     }
     const { list, spike } = T.island ? { list: localRank(m, cand, { minSelfNeighbors: 0, allowSpike: true }).list, spike: false } : rankByShape(m, cand);
@@ -529,11 +549,13 @@ PG.answer = (() => {
       const d = await raceAlive(PG.api.hexInfo(v.h.x, v.h.y), alive);
       if (!d || d.cant_fight_status || d.self_land) continue;
       if (!T.name && d.owner_nickname) T.name = d.owner_nickname;
-      const s = fullScore(v, d);
-      if (!best || s > best.s) best = { h: v.h, c: v.c, s };
+      const mon = monCount(d);
+      const s = fullScore(v, d) - (monSkip() && mon ? 1e6 : 0);
+      if (!best || s > best.s) best = { h: v.h, c: v.c, s, mon };
     }
     if (!best) return null;
-    Object.assign(T, { hex: [best.h.x, best.h.y], sample: [best.h.x, best.h.y], spike, nb: best.c });
+    Object.assign(T, { hex: [best.h.x, best.h.y], sample: [best.h.x, best.h.y], spike, nb: best.c, mon: best.mon });
+    if (best.mon) PG.log.info('⚠️ 只剩有怪獸守護的格子（' + best.mon + ' 隻，要先多答對 ' + best.mon + ' 題才扣血）');
     return T.hex;
   }
   async function openAttack(ctx, alive) {
@@ -550,7 +572,7 @@ PG.answer = (() => {
           const nb = T.nb ? '，' + descNb(T.nb) : '';
           if (T.spike) { S.stats.spikes++; PG.log.info('⚠️尖角 攻擊 ' + T.name + ' (' + t[0] + ',' + t[1] + nb + ')'); }
           else PG.log.info('攻擊 ' + T.name + (T.island ? '（孤島）' : '') + ' (' + t[0] + ',' + t[1] + nb + ')');
-          markOpened('attack', t, T.gcid, T.name, { spike: T.spike, island: T.island });
+          markOpened('attack', t, T.gcid, T.name, { spike: T.spike, island: T.island, mon: T.mon || 0 });
           pressAction(btn); return true;
         }
         T.hex = null;
@@ -694,7 +716,9 @@ PG.answer = (() => {
         status('找下一題…（體力 ' + (e === null ? '未知' : e) + '）');
         const ok = await openNext(ctx, alive);
         if (!alive()) break;
-        const opened = ok && await waitAlive(() => readQuestion() || lowEnergyShown(), 4000, alive);
+        const o0 = S.opened;
+        const opened = ok && await waitAlive(() => readQuestion() || lowEnergyShown() || monsterMsgEl(), 4000, alive);
+        if (opened && !readQuestion() && monsterMsgEl()) { S.opened = null; handleMonsterMsg(o0); await ctx.sleep(600); continue; }
         if (opened && lowEnergyShown()) continue;
         if (!opened) {
           S.opened = null; if (!alive()) break;

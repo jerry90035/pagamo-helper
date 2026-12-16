@@ -1,7 +1,7 @@
 // 核心：設定、儲存、事件、紀錄、小工具、鎖、限速、工作者排程
 // 這些都允許在 PG.boot() 之前呼叫（各模組載入時就會註冊）。
 
-PG.version = '4.0.1';
+PG.version = '4.0.2';
 PG.state = { status: '待命', booted: false, shutdown: false };
 
 // ---- 選擇器（SPEC §5）----

@@ -18,7 +18,7 @@ window.App = { mapController: {
   findSelfHex() { for (const t of tiles.values()) if (t.self) return [t.x, t.y]; return null; },
   findAttackableHex() { const a = window.__attackable; if (!a) return null; const t = tiles.get(a[0] + ',' + a[1]); return [a[0], a[1], { isWild: () => !!(t && t.wild) }]; },
   coordinatesMgr: { hex2Canvas: (x, y) => pos(x, y) },
-  spriteManager: { eachHexSprite(cb) { for (const t of tiles.values()) cb(t.x, t.y, { isSelf: () => t.self, isWild: () => t.wild, getPData: () => ({ gcid: t.g }) }); } },
+  spriteManager: { eachHexSprite(cb) { for (const t of tiles.values()) cb(t.x, t.y, { isSelf: () => t.self, isWild: () => t.wild, getPData: () => ({ gcid: t.g, mon_cnt: t.mon || 0 }) }); } },
 } };
 document.getElementById('tiled_container').addEventListener('click', e => {
   let best = null, bd = 1e9;
@@ -33,11 +33,12 @@ document.getElementById('act').addEventListener('click', () => {
   window.__actionClicks.push(window.__panelHex);
   document.getElementById('panel').style.display = 'none';
   if (window.__lowEnergy) { showMsg(); return; }
+  if (window.__monsterHexes && window.__monsterHexes.includes(window.__panelHex.join(','))) { showMsg('土地有怪獸守護，請先嚇跑怪獸', '確定'); return; }
   if (window.__openOnAction) setTimeout(() => showQuestion(window.__nextQ), 200);
 });
-function showMsg() {
+function showMsg(txt, bt) {
   const m = document.createElement('div'); m.className = 'modal-content'; m.style.cssText = 'position:fixed;left:100px;top:100px;width:200px;height:80px;background:#fff';
-  m.textContent = '能量不夠'; const b = document.createElement('button'); b.className = 'message_btn'; b.textContent = '我瞭解了';
+  m.textContent = txt || '能量不夠'; const b = document.createElement('button'); b.className = 'message_btn'; b.textContent = bt || '我瞭解了';
   b.addEventListener('click', () => m.remove()); m.appendChild(b); document.body.appendChild(m);
 }
 window.showQuestion = q => {
