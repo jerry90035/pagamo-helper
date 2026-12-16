@@ -1,0 +1,24 @@
+<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'">
+<meta name="csrf-token" content="tok"></head><body style="margin:0;width:1280px;height:800px">
+<div id="user_quota" energy="200/300"></div><canvas id="tiled_container" width="800" height="600" style="width:800px;height:600px"></canvas>
+<div class="hexagon-info-panel-wrapper-x" id="panel" style="display:none;width:200px;height:80px;position:absolute;left:10px;top:10px"><div id="owner">x</div><button class="attack-button" style="width:80px;height:30px">前進</button></div>
+<script>
+// 模擬世界：自己 x=0..2,y=0（gcid 'me'），敵人 A (3,0)、B (0,1)(1,1)，野地 (2,1)
+window.currentGc={id:1,nickname:'測試者',hex_occu:3};
+const tiles=new Map();
+function add(x,y,self,wild,g){tiles.set(x+','+y,{x,y,self,wild,g})}
+for(let x=0;x<3;x++) add(x,0,true,false,'me');
+add(3,0,false,false,'A'); add(0,1,false,false,'B'); add(1,1,false,false,'B'); add(2,1,false,true,0);
+window.__clicks=[]; window.__moves=0; window.__pushes=[];
+function origPush(x,y,d){ window.__pushes.push([x,y,d]); }
+window.App={mapController:{
+  pushHexagon: origPush,
+  moveViewBox(){ window.__moves++; }, findSelfHex(){return [0,0]}, findAttackableHex(){return [2,1,{isWild:()=>true}]},
+  coordinatesMgr:{hex2Canvas:(x,y)=>({x:100+x*20,y:100+y*20})},
+  spriteManager:{eachHexSprite(cb){for(const t of tiles.values()) cb(t.x,t.y,{isSelf:()=>t.self,isWild:()=>t.wild,getPData:()=>({gcid:t.g})})}}
+}};
+window.__origPush = origPush;
+// 測試用的簡化解碼器（SPEC §6）：data = [[x,y,[gcid,cell,char,terrain,flags]], ...]
+window.hexagonDataParser = { exec(data){ if (window.__parserThrow) { App.mapController.pushHexagon(0,0,['x',0,0,1,0]); throw new Error('parser boom'); } for (const [x,y,d] of data) App.mapController.pushHexagon(x,y,d); } };
+document.getElementById('tiled_container').addEventListener('click',e=>{window.__clicks.push('canvas');const p=document.getElementById('panel');p.style.display='block';document.getElementById('owner').textContent=window.__panelOwner||'野地'});
+</script></body></html>
