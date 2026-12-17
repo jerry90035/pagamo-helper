@@ -303,6 +303,69 @@ async def t_monster(b):
     await ctx.close()
 
 
+async def t_ollama_v403(b):
+    ctx, pg = await new_page(b)
+    seen = []
+
+    async def oll(route):
+        req = route.request
+        if req.url.endswith('/api/tags'):
+            return await route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'},
+                                       body=json.dumps({'models': [{'name': 'q35-9b:latest'}, {'name': 'gemma3:4b'}, {'name': 'q38-distill-q4:latest'}]}))
+        body = json.loads(req.post_data or '{}'); seen.append(body)
+        if body.get('model') == 'gone:latest':
+            return await route.fulfill(status=404, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps({'error': "model 'gone:latest' not found"}))
+        if body.get('model') == 'old:latest' and 'think' in body:
+            return await route.fulfill(status=400, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps({'error': '"old:latest" does not support thinking'}))
+        await route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps({'message': {'content': '理由\n答案：C'}}))
+    await ctx.unroute('http://localhost:11434/**')
+    await ctx.route('http://localhost:11434/**', oll)
+
+    r = await pg.evaluate("async () => { __PGT.cfg.set('ollama.model', null); return await __PGT.ollama.ask('1+1', ['A. 1','B. 2','C. 3'], 'brief'); }")
+    check('預設模型 q35-9b、送 think:false、提示詞沒有 /no_think',
+          r['letter'] == 'C' and seen[-1]['model'] == 'q35-9b:latest' and seen[-1].get('think') is False and '/no_think' not in json.dumps(seen[-1], ensure_ascii=False), seen[-1:])
+    r = await pg.evaluate("async () => { __PGT.ollama.setModel('gone:latest'); return await __PGT.ollama.ask('1+1', ['A. 1','B. 2','C. 3'], 'brief'); }")
+    logs = ' '.join(await pg.evaluate("() => window.__logs || []"))
+    check('模型不存在 → 改用第一個文字模型（跳過看圖模型）並警告', r['letter'] == 'C' and r['model'] == 'q35-9b:latest' and '找不到模型「gone:latest」' in logs, [r, logs[:200]])
+    r = await pg.evaluate("async () => { __PGT.ollama.setModel('old:latest'); return await __PGT.ollama.ask('1+1', ['A. 1','B. 2','C. 3'], 'brief'); }")
+    check('不支援 think 參數 → 改用 /no_think 重試', r['letter'] == 'C' and 'think' not in seen[-1] and '/no_think' in seen[-1]['messages'][1]['content'], seen[-1:])
+    r = await pg.evaluate("async () => { __PGT.ollama.setModel('q38-distill-q4:latest'); return await __PGT.ollama.ask('1+1', ['A. 1','B. 2','C. 3'], 'think'); }")
+    check('思考模式不送 think 參數', 'think' not in seen[-1], seen[-1:])
+    # 模型選單
+    opts = await pg.evaluate("""async () => { const d = document.createElement('div'); document.body.appendChild(d); __PGT.answer.render(d);
+      await new Promise(r => setTimeout(r, 500)); const s = d.querySelector('select[data-pg-answer=model]'); return s ? [s.value, [...s.options].map(o => o.value)] : null; }""")
+    check('答題分頁有模型選單並列出已安裝模型', opts and opts[0] == 'q38-distill-q4:latest' and 'q35-9b:latest' in opts[1], opts)
+    # Ollama 擋網頁（CORS）→ 錯誤訊息給指令
+    await ctx.unroute('http://localhost:11434/**')
+    # 模擬瀏覽器擋 CORS：一般請求失敗，no-cors 探測（GET /api/tags）成功
+    await ctx.route('http://localhost:11434/**', lambda r: r.abort() if r.request.method == 'POST' else r.fulfill(status=200, content_type='application/json', body='{}'))
+    msg = await pg.evaluate("async () => { try { await __PGT.ollama.ask('1+1', ['A. 1'], 'brief'); return 'no error'; } catch (e) { return e.message; } }")
+    check('Ollama 擋網頁 → 錯誤訊息附上 launchctl 指令', 'launchctl setenv OLLAMA_ORIGINS' in msg, msg)
+    await ctx.unroute('http://localhost:11434/**')
+    await ctx.route('http://localhost:11434/**', lambda r: r.abort())
+    msg = await pg.evaluate("async () => { try { await __PGT.ollama.ask('1+1', ['A. 1'], 'brief'); return 'no error'; } catch (e) { return e.message; } }")
+    check('Ollama 沒開 → 提示打開 Ollama', '請打開 Ollama' in msg, msg)
+    await ctx.close()
+
+
+async def t_ad_close(b):
+    ctx, pg = await new_page(b)
+    await pg.evaluate(WORLD)
+    await pg.evaluate("""() => { for (let i = 0; i < 2; i++) { const bd = document.createElement('div'); bd.className = 'pgo-style-backdrop-x';
+        const ad = document.createElement('div'); ad.className = 'pgo-style-ad-show-x'; const x = document.createElement('div');
+        x.className = 'general_sprite exit pgo-style-exit-btn-x'; x.style.cssText = 'width:20px;height:20px'; x.onclick = () => bd.remove();
+        const join = document.createElement('button'); join.textContent = '立即報名領取'; join.onclick = () => { window.__joined = true; };
+        ad.appendChild(x); ad.appendChild(join); bd.appendChild(ad); document.body.appendChild(bd); }
+      const p = document.createElement('div'); p.className = 'other-panel'; const px = document.createElement('div'); px.className = 'pgo-style-exit-btn-y'; px.id = 'keep';
+      px.style.cssText = 'width:20px;height:20px'; p.appendChild(px); document.body.appendChild(p); }""")
+    n = await pg.evaluate("() => __PGT.answer.closeAds()")
+    left = await pg.evaluate("() => [document.querySelectorAll('[class*=ad-show]').length, !!document.getElementById('keep'), !!window.__joined]")
+    check('關掉 2 個公告視窗，不按報名、不動其他面板的 ✕', n == 2 and left == [0, True, False], [n, left])
+    ok = await pg.evaluate("() => __PGT.sched.status().some(s => s.name === 'adClose')")
+    check('「關公告視窗」工作者已註冊', ok)
+    await ctx.close()
+
+
 async def t_train(b):
     ctx, pg = await new_page(b)
     await pg.evaluate(WORLD)
@@ -380,7 +443,7 @@ async def main():
     async with async_playwright() as p:
         b = await p.chromium.launch()
         for t in [t_wrong_pick, t_bank_colors, t_image, t_expand_capture_sprite, t_capture_hexinfo, t_already_mine,
-                  t_attack_island, t_monster, t_train, t_captcha, t_low_energy, t_stop_releases, t_ui_tab]:
+                  t_attack_island, t_monster, t_ollama_v403, t_ad_close, t_train, t_captcha, t_low_energy, t_stop_releases, t_ui_tab]:
             try:
                 await t(b)
             except Exception as e:
