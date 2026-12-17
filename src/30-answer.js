@@ -30,6 +30,7 @@ PG.answer = (() => {
     hexActionBtn: 'button.attack-button',
     hexPanel: '[class*=hexagon-info-panel-wrapper]',
     adClose: '[class*=exit-btn], .btn_exit, .notification_exit',
+    adPopupClose: '[class*=ad-show] [class*=exit-btn]',
     energy: '#user_quota',
     canvas: '#tiled_container',
     captcha: 'iframe[src*="recaptcha/api2/bframe"]',
@@ -294,7 +295,7 @@ PG.answer = (() => {
       else status('AI 沒給出答案，請自己作答');
     } catch (e) {
       if (e.code === 'stopped') throw e;
-      status('AI 連線失敗，請自己作答'); PG.log.warn('Ollama 錯誤：' + e.message);
+      status('AI 失敗，請自己作答｜' + String(e.message || e).slice(0, 80)); PG.log.warn('Ollama 錯誤：' + e.message);
     }
     beep();
   }
@@ -762,6 +763,19 @@ PG.answer = (() => {
       refresh();
     }
   }
+  // 公告／活動彈出視窗：只按廣告視窗右上角的 ✕；答題中或有題目時不動（答題流程自己會處理）
+  function closeAds() {
+    if (S.loopActive || running()) return 0;
+    if ($$(SEL.questionModal).some(U.visible) || $$(SEL.choiceBtn).some(U.visible)) return 0;
+    let n = 0;
+    for (let i = 0; i < 6; i++) {
+      const b = $$(SEL.adPopupClose).find(e => U.visible(e) && !untouchable(e));
+      if (!b) break; b.click(); n++;
+    }
+    if (n) PG.log.info('關掉 ' + n + ' 個公告視窗');
+    return n;
+  }
+  PG.sched.register({ name: 'adClose', label: '關公告視窗', intervalMs: 4000, run: () => { closeAds(); }, enabledByDefault: true, needsAnswerLock: false });
   PG.sched.register({ name: 'answer', label: '答題', intervalMs: 0, run, enabledByDefault: false, needsAnswerLock: true });
 
   // ============ 對外介面 ============
@@ -871,6 +885,21 @@ PG.answer = (() => {
     ai.value = cfg('answer.aiMode', 'brief');
     ai.addEventListener('change', () => PG.cfg.set('answer.aiMode', ai.value));
     box.appendChild(E('div', { style: 'margin-bottom:6px;font-size:12px' }, [E('span', { text: '一般題 AI 模式：' }), ai]));
+    if (PG.ollama && typeof PG.ollama.models === 'function') {
+      const cur = PG.ollama.status().model;
+      const sel = E('select', { 'data-pg-answer': 'model', style: 'font-size:12px;max-width:200px;color:#111;background:#fff' }, [E('option', { value: cur, text: cur })]);
+      sel.value = cur;
+      const note = E('span', { style: 'margin-left:6px;color:#c62828' });
+      sel.addEventListener('change', () => { PG.ollama.setModel(sel.value); note.textContent = ''; });
+      PG.ollama.models().then(list => {
+        const names = [...new Set([cur, ...list])];
+        while (sel.firstChild) sel.removeChild(sel.firstChild);
+        names.forEach(n => sel.appendChild(E('option', { value: n, text: n + (list.includes(n) ? '' : '（不存在）') })));
+        sel.value = cur;
+        if (!list.includes(cur)) note.textContent = '這個模型不在 Ollama 裡，請換一個';
+      }).catch(e => { note.textContent = String(e.message || e).slice(0, 120); });
+      box.appendChild(E('div', { style: 'margin-bottom:6px;font-size:12px' }, [E('span', { text: '文字 AI 模型：' }), sel, note]));
+    }
     const exWrong = E('button', { text: '匯出錯題本' }); exWrong.addEventListener('click', () => WrongBook.exportFile());
     const exBank = E('button', { text: '匯出題庫' }); exBank.addEventListener('click', () => Bank.exportFile());
     const file = E('input', { type: 'file', accept: '.json', style: 'display:none' });
@@ -925,7 +954,7 @@ PG.answer = (() => {
     wrongBook: () => WrongBook.list.slice(), exportWrongBook: () => WrongBook.exportFile(), wrongBookText: () => WrongBook.text(),
     bankSize: () => Bank.size(), legacyBankSize: () => Bank.legacySize(), exportBank: () => Bank.exportFile(), importBank: t => Bank.importText(t),
     lookup: q => Bank.lookup(q), targetCost: () => PG.store.get('answer.targetCost', {}) || {}, idStability: () => Meta.idStability(),
-    readQuestion, controls, render: renderTab, dispose, onDetail,
+    readQuestion, controls, render: renderTab, dispose, onDetail, closeAds,
     _t: { S, Bank, Meta, WrongBook, snapshot, rankByShape, pickWild, pickTargetHex, settle, spriteIsMine, load, untouchable },
   };
 })();
